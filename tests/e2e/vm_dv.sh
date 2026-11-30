@@ -51,7 +51,11 @@ FAIL=0
 
 say() { printf '[dv] %s\n' "$*"; }
 check() { # $1=name  $2=haystack  $3=ERE pattern
-    if printf '%s\n' "$2" | grep -qE "$3"; then
+    # grep from a process substitution, NOT a printf|grep pipe: with
+    # `set -o pipefail`, a >64 KiB haystack makes grep -q exit before
+    # printf finishes; printf gets SIGPIPE (141) and pipefail flips a true
+    # match into a miss (same bug as vm_lin.sh, 2026-11-30).
+    if grep -qE -- "$3" < <(printf '%s\n' "$2"); then
         say "PASS: $1"
         PASS=$((PASS + 1))
     else
@@ -70,7 +74,7 @@ check() { # $1=name  $2=haystack  $3=ERE pattern
 # relayed (2026-10-03 gate run 3 lost the incoming-allow line this way while
 # the wire confirmed the default Allow opened the path).
 check_verdict() { # $1=name  $2=haystack  $3=ERE pattern
-    if printf '%s\n' "$2" | grep -qE "$3"; then
+    if grep -qE -- "$3" < <(printf '%s\n' "$2"); then
         say "PASS: $1"
         PASS=$((PASS + 1))
     else

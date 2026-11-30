@@ -280,6 +280,40 @@ validator as `ubuntu` vs `root`):
   fatal to the unprivileged validator. Fix: `rm -f` before the `tee`s
   (deploy: all three tomls; DV legs: the rules toml).
 
+## L1 lineage self-check phase (gate phase 10, since 2026-11-30, ticket #160)
+
+The #160 regression guard: the app gate used to walk the connecting process's
+lineage root-first and let the FIRST allowlisted ancestor decide — allowlisting
+bash/sshd trusted everything they spawned, and a `(deleted)`/memfd exe skipped
+its own level and reached the trusted ancestor. The fix inverts the check: only
+the connecting process's OWN `(exe, hash)` is consulted; ancestors grant
+nothing; an unresolvable own exe is a hard deny.
+
+The leg isolates the app gate as the ONLY variable: the rules config is
+untouched (still allows `:9999`), only `app_identity.toml` changes — the L1
+config allowlists **bash + sshd, not curl**. Under the old first-ancestor-wins
+semantics a curl spawned under bash (`bash -c 'curl …'`) or sshd (direct, the
+ssh session) would have crossed; under the self-check both probes must be cut
+(0 frames on the wire). sshd IS allowlisted, so the host's ssh 2223 staying up
+3/3 during the window is the positive control (the gate is selective, not a
+blanket deny); M1 keeps mgmt 2222 up 3/3. The leg ends with a standard
+redeploy.
+
+- **The wire oracle is guest-outbound frames only.** `frames()` counts
+  `tcp.dstport==9999 and ip.src==10.0.3.15` — an allowed guest dial to
+  `10.0.3.2:9999` is looped by the rig's slirp hostfwd back at the guest
+  (a gateway→guest SYN that the incoming default-Block drops, so the host
+  retransmits the half-open connection into every later capture). Counting
+  frames either direction let a leftover baseline dial fake "frames present"
+  inside the block window (hit on the first manual run, 2026-11-30).
+- **`printf | grep -q` under `set -o pipefail` is a false-negative trap.**
+  With a >64 KiB haystack, `grep -q` exits on the first match before
+  `printf` has filled the pipe; `printf` dies of SIGPIPE (141) and pipefail
+  flips a true match into a miss. The #160 log line was present in the log
+  yet `check_verdict` WARNed. Fix: grep from a process substitution
+  (`vm_lin.sh` and the same latent pattern in `vm_dv.sh`'s `check`/
+  `check_verdict`).
+
 ## Findings (first manual run, 2026-09-18)
 
 ## Rig layout
