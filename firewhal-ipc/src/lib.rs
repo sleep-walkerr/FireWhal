@@ -126,6 +126,12 @@ async fn route_message(
         FireWhalMessage::LoadInterfaceState(_) => {
             deliver(router, clients, pending, "Firewall", payload.to_vec()).await;
         }
+        // --- TC attach confirmation (kernel -> daemon, #181) ---
+        FireWhalMessage::TcAttachAck(ack) => {
+            if ack.component == "Firewall" {
+                deliver(router, clients, pending, "Daemon", payload.to_vec()).await;
+            }
+        }
 
         // --- Interface management (TUI <-> Daemon) ---
         FireWhalMessage::InterfaceRequest(req) => {

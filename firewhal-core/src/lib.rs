@@ -474,6 +474,18 @@ pub enum FireWhalMessage {
     StateRequest(TUIStateRequest),
     StateResponse(StateSnapshot),
     ConfigHealthResponse(ConfigHealthView),
+    TcAttachAck(TcAttachAck),
+}
+
+/// #181: kernel -> Daemon confirmation that the TC classifiers are attached.
+/// Sent after every `LoadInterfaceState` handling round. `per_interface`
+/// carries (iface, both directions attached) so the Daemon — and the e2e
+/// readiness gate keyed off its log — only declares ready when enforcement
+/// is actually in place, not when the config was merely *sent*.
+#[derive(Encode, Decode, Debug, Clone)]
+pub struct TcAttachAck {
+    pub component: String, // "Firewall" (routing convention)
+    pub per_interface: Vec<(String, bool)>,
 }
 
 #[derive(Encode, Decode, Debug, Clone)]

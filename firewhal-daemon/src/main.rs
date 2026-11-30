@@ -346,9 +346,25 @@ fn save_health(st: &ConfigHealthState) {
 /// C1: (re)evaluate the config after a change (startup, TUI update,
 /// reload): evaluate, fire the alarm bundle on any state transition, and
 /// send an honest daemon status (never is_healthy=true while degraded).
+/// #181: resolves when the attach-ack deadline (armed by evaluate_config)
+/// expires; consumes it so the select arm fires exactly once per arming.
+/// Never resolves while no deadline is armed. The lock is released before
+/// sleeping, so the ack arm can clear the deadline mid-wait.
+async fn attach_deadline_wait(deadline: &std::sync::Mutex<Option<tokio::time::Instant>>) {
+    let state = *deadline.lock().unwrap();
+    if let Some(d) = state {
+        tokio::time::sleep_until(d).await;
+        *deadline.lock().unwrap() = None;
+    } else {
+        // No deadline armed: park forever (never resolves).
+        std::future::pending::<()>().await;
+    }
+}
+
 async fn apply_config_health(
     to_zmq_tx: &mpsc::Sender<FireWhalMessage>,
     config_health: &mut Option<ConfigHealthState>,
+    attach_deadline: &std::sync::Mutex<Option<tokio::time::Instant>>,
 ) {
     // Previous state: in-memory if this process already evaluated, else the
     // persisted state from the previous process (so recovery alarms survive
@@ -361,7 +377,7 @@ async fn apply_config_health(
             persisted_prev.as_ref()
         }
     };
-    let (new_state, events) = evaluate_config(to_zmq_tx, prev_ref).await;
+    let (new_state, events) = evaluate_config(to_zmq_tx, prev_ref, attach_deadline).await;
     if !events.is_empty() {
         fire_config_alarm(&events);
         let degraded = !new_state.all_healthy();
@@ -412,6 +428,7 @@ fn default_enforced_interfaces() -> HashSet<String> {
 async fn evaluate_config(
     to_zmq_tx: &mpsc::Sender<FireWhalMessage>,
     prev: Option<&ConfigHealthState>,
+    attach_deadline: &std::sync::Mutex<Option<tokio::time::Instant>>,
 ) -> (ConfigHealthState, Vec<AlarmEvent>) {
     let rules_path = config_path("firewall_rules.toml");
     let apps_path = config_path("app_identity.toml");
@@ -538,6 +555,11 @@ async fn evaluate_config(
         eprintln!("[Supervisor] C1: FAILED to send interface state: {e}");
     } else {
         println!("[Supervisor] C1: interface state sent ({}).", if ifaces_health == FileHealth::Healthy { "configured" } else { "fail-closed all-non-loopback default" });
+        // #181: the send above is fire-and-forget; the kernel confirms via
+        // TcAttachAck. Arm the watchdog — the "applied" line (or an alarm)
+        // must follow, or readiness stays false.
+        *attach_deadline.lock().unwrap() =
+            Some(tokio::time::Instant::now() + std::time::Duration::from_secs(30));
     }
 
     let new_state = ConfigHealthState {
@@ -792,6 +814,12 @@ async fn supervisor_logic(root_pids_fd: i32) -> Result<(), Box<dyn std::error::E
 
     // 2. The main loop now only handles incoming messages and the shutdown signal.
     // Clone receiver for receiving messages across arms
+    // #181: attach-ack state — evaluate_config arms the deadline at send time,
+    // the TcAttachAck arm confirms (or alarms), the watchdog arm fires if the
+    // kernel never confirms. std::sync::Mutex: two select arms touch it, so
+    // no cross-arm &mut borrow.
+    let attach_deadline = std::sync::Mutex::new(None::<tokio::time::Instant>);
+    let mut attach_last_healthy: Option<bool> = None;
     loop {
         tokio::select! {
             // Biased select ensures we check for shutdown first if both are ready.
@@ -801,6 +829,21 @@ async fn supervisor_logic(root_pids_fd: i32) -> Result<(), Box<dyn std::error::E
             _ = shutdown_rx.recv() => {
                 println!("[Supervisor] Shutdown signal received, exiting main loop.");
                 break; // Exit the loop
+            },
+
+            // #181: attach-ack watchdog — armed at send time by
+            // evaluate_config; if the kernel does not confirm within the
+            // deadline, the stack is unenforced and we say so loudly.
+            _ = attach_deadline_wait(&attach_deadline) => {
+                let note = "kernel did not confirm TC attach within 30 s — the stack may be UNENFORCED (fail-open) on the enforced interfaces. Check the kernel process and log.".to_string();
+                eprintln!("[Supervisor] C1: {note}");
+                fire_config_alarm(&[AlarmEvent { file: "tc-attach", healthy: false, note: note.clone() }]);
+                let _ = to_zmq_tx.send(FireWhalMessage::Status(StatusUpdate {
+                    component: "Daemon".to_string(),
+                    is_healthy: false,
+                    message: format!("DEGRADED: {note}"),
+                })).await;
+                attach_last_healthy = Some(false);
             },
 
             // Listen for incoming IPC messages.
@@ -813,7 +856,7 @@ async fn supervisor_logic(root_pids_fd: i32) -> Result<(), Box<dyn std::error::E
                             // health tracking, apply the fail-closed defaults where
                             // needed, push the effective config, and announce any
                             // state transition (alarm bundle + honest TUI status).
-                            apply_config_health(&to_zmq_tx, &mut config_health).await;
+                            apply_config_health(&to_zmq_tx, &mut config_health, &attach_deadline).await;
                         } else if status.component == "TUI" {
                             // C1: the TUI (re)connected — report the CURRENT config
                             // health so a TUI started after a degraded startup still
@@ -848,6 +891,35 @@ async fn supervisor_logic(root_pids_fd: i32) -> Result<(), Box<dyn std::error::E
                             }
                         }
                     }
+                    FireWhalMessage::TcAttachAck(ack) if ack.component == "Firewall" => {
+                        // #181: the definitive readiness signal. Only an
+                        // ack that answers a pending send is acted on (the
+                        // deadline gate prevents stale/duplicate double-announce).
+                        if attach_deadline.lock().unwrap().take().is_some() {
+                            let ok: Vec<String> = ack.per_interface.iter().filter(|(_, b)| *b).map(|(i, _)| i.clone()).collect();
+                            let bad: Vec<String> = ack.per_interface.iter().filter(|(_, b)| !*b).map(|(i, _)| i.clone()).collect();
+                            let healthy = bad.is_empty();
+                            if healthy {
+                                // The exact string the e2e readiness gate keys on.
+                                println!("[Supervisor] C1: interface state applied (attached: {}).", ok.join(", "));
+                                if attach_last_healthy == Some(false) {
+                                    fire_config_alarm(&[AlarmEvent { file: "tc-attach", healthy: true, note: "TC attach restored — enforcement confirmed on all enforced interfaces.".to_string() }]);
+                                }
+                            } else {
+                                // Partial: never print the "applied (attached: …)"
+                                // string — the gate must not pass on a subset.
+                                let note = format!("TC attach FAILED on {} — the stack is NOT enforcing there (fail-open). Check the kernel log.", bad.join(", "));
+                                eprintln!("[Supervisor] C1: {note}");
+                                fire_config_alarm(&[AlarmEvent { file: "tc-attach", healthy: false, note: note.clone() }]);
+                                let _ = to_zmq_tx.send(FireWhalMessage::Status(StatusUpdate {
+                                    component: "Daemon".to_string(),
+                                    is_healthy: false,
+                                    message: format!("DEGRADED: {note}"),
+                                })).await;
+                            }
+                            attach_last_healthy = Some(healthy);
+                        }
+                    }
                     FireWhalMessage::Ping(_) => {
                         let pong_message = FireWhalMessage::Pong( StatusPong {
                             source: "Daemon".to_string()
@@ -864,7 +936,7 @@ async fn supervisor_logic(root_pids_fd: i32) -> Result<(), Box<dyn std::error::E
                             add_app_ids(&app_id_path, message.app_ids_to_add);
                             // C1: re-evaluate all config (the add may have healed a
                             // degraded allowlist); announces on transitions.
-                            apply_config_health(&to_zmq_tx, &mut config_health).await;
+                            apply_config_health(&to_zmq_tx, &mut config_health, &attach_deadline).await;
                         }
 
                     }
@@ -922,7 +994,7 @@ async fn supervisor_logic(root_pids_fd: i32) -> Result<(), Box<dyn std::error::E
                        save_rules(&path, &message)?;
                        // C1: re-evaluate all config (the update may have healed a
                        // degraded rule file); announces on transitions.
-                       apply_config_health(&to_zmq_tx, &mut config_health).await;
+                       apply_config_health(&to_zmq_tx, &mut config_health, &attach_deadline).await;
                     }
                     FireWhalMessage::AppsRequest(message) => {
                         println!("[Supervisor] Received AppsRequest command from TUI"); 
@@ -949,7 +1021,7 @@ async fn supervisor_logic(root_pids_fd: i32) -> Result<(), Box<dyn std::error::E
                         save_app_ids(&app_id_path, &message)?;
                         // C1: re-evaluate all config (the update may have healed a
                         // degraded allowlist); announces on transitions.
-                        apply_config_health(&to_zmq_tx, &mut config_health).await;
+                        apply_config_health(&to_zmq_tx, &mut config_health, &attach_deadline).await;
                     }
                     FireWhalMessage::InterfaceRequest(message) => {
                         println!("[Superivsor] Received InterfaceRequest command from TUI");
@@ -980,7 +1052,7 @@ async fn supervisor_logic(root_pids_fd: i32) -> Result<(), Box<dyn std::error::E
                         save_interface_state(&path, &message.interfaces)?;
                         // C1: re-evaluate all config (the update may have healed a
                         // degraded interface list); announces on transitions.
-                        apply_config_health(&to_zmq_tx, &mut config_health).await;
+                        apply_config_health(&to_zmq_tx, &mut config_health, &attach_deadline).await;
                     }
                     FireWhalMessage::HashRequest(message) => {
                         println!("[Supervisor] Received HashesRequest command from TUI");

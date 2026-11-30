@@ -136,7 +136,7 @@ wait_ready() {
         if [ "${procs:-0}" -ge 3 ] && [ "${tc:-0}" -ge 2 ] && [ "${cg:-0}" -ge 1 ] && [ "${so:-0}" -ge 1 ] \
             && sudo grep -q 'C1: rules sent' "$LOG_OUT" \
             && sudo grep -q 'C1: app ids sent' "$LOG_OUT" \
-            && sudo grep -q 'C1: interface state sent' "$LOG_OUT"; then
+            && sudo awk '/C1: interface state sent/{s=NR} /C1: interface state applied \(attached:/{if(NR>s) f=1} END{exit !f}' "$LOG_OUT"; then
             say "stack ready after $((i * 5))s: $procs procs, ${tc} sched_cls, ${cg} cgroup_sock_addr, ${so} sock_ops"
             return 0
         fi

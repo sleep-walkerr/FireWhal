@@ -66,7 +66,7 @@ stack_ready() {
         if [ "${procs:-0}" -ge 3 ] && [ "${tc:-0}" -ge 2 ] && [ "${cg:-0}" -ge 1 ] && [ "${so:-0}" -ge 1 ] \
             && sudo grep -q 'C1: rules sent' "$LOG_OUT" \
             && sudo grep -q 'C1: app ids sent' "$LOG_OUT" \
-            && sudo grep -q 'C1: interface state sent' "$LOG_OUT"; then
+            && sudo awk '/C1: interface state sent/{s=NR} /C1: interface state applied \(attached:/{if(NR>s) f=1} END{exit !f}' "$LOG_OUT"; then
             return 0
         fi
     done
@@ -188,7 +188,7 @@ for i in $(seq 1 24); do
     if [ "${procs:-0}" -ge 3 ] && [ "${tc:-0}" -ge 2 ] && [ "${cg:-0}" -ge 1 ] && [ "${so:-0}" -ge 1 ] \
         && grep -q 'C1: rules sent' "$LOG_OUT" \
         && grep -q 'C1: app ids sent' "$LOG_OUT" \
-        && grep -q 'C1: interface state sent' "$LOG_OUT"; then
+        && awk '/C1: interface state sent/{s=NR} /C1: interface state applied \(attached:/{if(NR>s) f=1} END{exit !f}' "$LOG_OUT"; then
         echo "[$(ts)] rule-up restored; stack ready (self-expiry recovery complete)" >> "$TIMELINE"
         exit 0
     fi
