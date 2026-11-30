@@ -42,6 +42,12 @@ say "sshd hash: $SSHD_HASH"
 
 # The daemon loads all three tomls from /etc/firewhal (packaging, #136).
 sudo mkdir -p /etc/firewhal
+# rm first: `tee` on an existing file preserves the stale mode/owner — the
+# deploy must own the full on-disk state. (Ghost incident, 2026-11-30: an
+# Oct-3 daemon bootstrap left app_identity.toml at 640; every redeploy's
+# tee inherited the mode, and the unprivileged validator read "permission
+# denied" as degraded — rc=1 on every C1 leg.)
+sudo rm -f /etc/firewhal/app_identity.toml /etc/firewhal/interface_state.toml /etc/firewhal/firewall_rules.toml
 sudo tee /etc/firewhal/app_identity.toml >/dev/null <<EOF
 [apps.curl]
 path = "/usr/bin/curl"

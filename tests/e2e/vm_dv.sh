@@ -96,6 +96,10 @@ write_config() { # $1=leg
     defs=$(cfg_for "$1")
     out=${defs%%|*}
     in=${defs##*|}
+    # rm first: `tee` on an existing file preserves the stale mode/owner —
+    # the deploy owns the full on-disk state (see vm_deploy.sh, 2026-11-30
+    # 640-mode ghost incident).
+    sudo rm -f /etc/firewhal/firewall_rules.toml
     sudo tee /etc/firewhal/firewall_rules.toml >/dev/null <<EOF
 # e2e DV leg: $1 — ZERO rules; the per-direction defaults are the policy.
 default_incoming = "$in"
