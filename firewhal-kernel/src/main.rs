@@ -466,9 +466,10 @@ fn collect_listening_sockets() -> Vec<(u32, u32)> {
     sockets
 }
 
-// Verify a tgid against the allowlist using the same lineage walk + path +
-// hash check the slow-path event handler uses. Returns (decision, matched
-// path, matched hash).
+// Verify a tgid against the allowlist. #160: only the process's OWN (exe,
+// hash) is consulted — an allowlisted ancestor no longer trusts its whole
+// subtree, and an unresolvable/(deleted) own exe is a hard deny. Returns
+// (decision, matched path, matched hash).
 async fn verify_tgid_against_allowlist(
     tgid: u32,
     app_ids: &Mutex<HashMap<PathBuf, String>>,
@@ -495,18 +496,17 @@ async fn verify_tgid_against_allowlist(
     let mut decision = Action::Deny;
     let mut matched_path = PathBuf::new();
     let mut matched_hash = String::new();
-    for app_path in &lineage_paths {
-        let expected_hash = app_ids.lock().await.get(app_path).cloned();
+    if let Some(self_path) = lineage_paths.last() {
+        let expected_hash = app_ids.lock().await.get(self_path).cloned();
         if let Some(expected_hash) = expected_hash {
-            match calculate_file_hash(app_path.clone()).await {
+            match calculate_file_hash(self_path.clone()).await {
                 Ok(actual_hash) if expected_hash == actual_hash => {
                     decision = Action::Allow;
-                    matched_path = app_path.clone();
+                    matched_path = self_path.clone();
                     matched_hash = actual_hash;
                 }
                 _ => { /* hash mismatch or read failure: stay denied */ }
             }
-            break;
         }
     }
     (decision, matched_path, matched_hash)
@@ -1339,36 +1339,42 @@ async fn main() -> Result<(), anyhow::Error> {
                                                 let mut matched_hash = String::new();
 
                                         
-                                                for app_path in &lineage_paths {
+                                                // #160: only the connecting process's OWN (exe, hash) decides.
+                                                // An allowlisted ancestor (bash, sshd, ...) no longer trusts its
+                                                // whole subtree; an unresolvable or (deleted) own exe is a hard deny.
+                                                if let Some(self_path) = lineage_paths.last() {
                                                     let expected_hash = {
                                                         let app_ids_guard = app_ids_for_task.lock().await;
-                                                        app_ids_guard.get(app_path).cloned() // Clone the hash string
+                                                        app_ids_guard.get(self_path).cloned() // Clone the hash string
                                                     }; // 2. Lock is immediately released here
 
                                                     // 3. Now we check the hash
                                                     if let Some(expected_hash) = expected_hash {
-                                                        // Path is in the allowlist. Now check the hash.
-                                                        info!("[Verify] Path match for TGID {}: {}. Checking hash.", pid, app_path.display());
-                                                
-                                                        match calculate_file_hash(app_path.clone()).await {
+                                                        // Own path is in the allowlist. Now check the hash.
+                                                        info!("[Verify] Path match for TGID {}: {}. Checking hash.", pid, self_path.display());
+
+                                                        match calculate_file_hash(self_path.clone()).await {
                                                             Ok(actual_hash) => {
                                                                 if expected_hash == actual_hash {
-                                                                    info!("[Verify] Hash MATCH for {}. Allowing.", app_path.display());
+                                                                    info!("[Verify] Hash MATCH for {}. Allowing.", self_path.display());
                                                                     decision = Action::Allow;
-                                                                    matched_path = app_path.clone();
+                                                                    matched_path = self_path.clone();
                                                                     matched_hash = actual_hash;
                                                                 } else {
-                                                                    info!("[Verify] HASH MISMATCH for {}. Blocking.", app_path.display());
+                                                                    info!("[Verify] HASH MISMATCH for {}. Blocking.", self_path.display());
                                                                     decision = Action::Deny;
                                                                 }
                                                             }
                                                             Err(e) => {
-                                                                info!("[Verify] Failed to hash {}: {}. Blocking.", app_path.display(), e);
+                                                                info!("[Verify] Failed to hash {}: {}. Blocking.", self_path.display(), e);
                                                                 decision = Action::Deny;
                                                             }
                                                         }
-                                                        break; 
+                                                    } else {
+                                                        info!("[Verify] TGID {} exe {} not in allowlist — blocking (ancestors no longer grant trust, #160).", pid, self_path.display());
                                                     }
+                                                } else {
+                                                    info!("[Verify] TGID {} exe unresolvable — blocking (fail-closed, #160).", pid);
                                                 }
                                         
                                                 let core_action = match decision {
