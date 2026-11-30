@@ -37,6 +37,7 @@ use firewhal_core::{
     DiscordBlockNotification, 
     FireWhalConfig, 
     FireWhalMessage, 
+    TcAttachAck,
     NetInterfaceRequest, 
     NetInterfaceResponse, 
     Rule, 
@@ -592,7 +593,7 @@ async fn attach_tc_programs(
     bpf_arc: Arc<tokio::sync::Mutex<Ebpf>>,
     updated_interfaces: Vec<String>,
     active_tc_interfaces: Arc<Mutex<ActiveTcInterfaces>>,
-) -> Result<(), anyhow::Error> {
+) -> Result<Vec<(String, bool)>, anyhow::Error> {
     let mut bpf = bpf_arc.lock().await;
     let mut active_tc = active_tc_interfaces.lock().await;
     let new_interfaces_set: HashSet<String> = updated_interfaces.into_iter().collect();
@@ -670,8 +671,15 @@ async fn attach_tc_programs(
         
     }
 
-    info!("[Kernel] TC programs applied.");
-    Ok(())
+    // #181: report per-interface attach status (iface, both directions
+    // attached). "Already attached, skip" counts as attached — the ack
+    // confirms state, it is not a load counter.
+    let statuses: Vec<(String, bool)> = new_interfaces_set
+        .iter()
+        .map(|i| (i.clone(), active_tc.active_links.contains_key(i)))
+        .collect();
+    info!("[Kernel] TC programs applied. (per-interface: {:?})", statuses);
+    Ok(statuses)
 }
 
 async fn attach_cgroup_programs(bpf: Arc<tokio::sync::Mutex<Ebpf>>, cgroup_file: File) -> Result<(), anyhow::Error>{
@@ -1516,7 +1524,16 @@ async fn main() -> Result<(), anyhow::Error> {
                         info!("[Kernel] Received interface update from TUI {:?}.", interface_state_message.enforced_interfaces);
                         let interfaces: Vec<String> = interface_state_message.enforced_interfaces.iter().cloned().collect();
                         // attach_xdp_programs(Arc::clone(&bpf), interfaces.clone(), active_xdp_interfaces.clone()).await?; 
-                        attach_tc_programs(Arc::clone(&bpf), interfaces, active_tc_interfaces.clone()).await?;
+                        let statuses = attach_tc_programs(Arc::clone(&bpf), interfaces, active_tc_interfaces.clone()).await?;
+                        // #181: confirm attach to the Daemon (fire-and-forget is
+                        // the bug the ack exists to close — the daemon only
+                        // declares ready on this confirmation).
+                        if let Err(e) = to_zmq_tx.send(FireWhalMessage::TcAttachAck(TcAttachAck {
+                            component: "Firewall".to_string(),
+                            per_interface: statuses,
+                        })).await {
+                            warn!("[Kernel] Failed to send TC attach ack: {}", e);
+                        }
                         //}
                     },
                     // #182: on-demand in-kernel state dump (maps + attach

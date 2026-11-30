@@ -442,7 +442,10 @@ rc=$((rc + S1_TOTAL))
 say "phase 9/10 c1: config-path regression (3 legs + validator)"
 C1_TOTAL=0
 health_rc() { # the firewhal-health validator's exit code (0 healthy, 1 degraded)
-    "$FW_VM" ssh "bash -c '/opt/firewhal/bin/firewhal-health >/tmp/fw-c1-health.out 2>&1; echo RC=\$?'" \
+    # sudo: the validator is a root oneshot unit (design §2.4) and must read
+    # config the way the daemon does; unprivileged, a root-only (640) config
+    # file reads as "permission denied" and false-positives as degraded.
+    "$FW_VM" ssh "bash -c 'sudo /opt/firewhal/bin/firewhal-health >/tmp/fw-c1-health.out 2>&1; echo RC=\$?'" \
         | grep -o 'RC=[0-9]*' | cut -d= -f2
 }
 # Fresh short mgmt ssh with liveness probes: a probe whose channel is

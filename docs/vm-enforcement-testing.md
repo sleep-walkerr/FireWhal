@@ -257,6 +257,29 @@ for the wall/TUI channels on the headless rig):
   `firewhal-health` validator uses, so daemon and validator can never
   disagree.
 
+### C1 gate fix (640-mode ghost, 2026-11-30)
+
+A full gate run went red on all three C1 legs (`firewhal-health rc=1 after
+restore`) while every per-leg verify passed — the validator and the daemon
+disagreed about the *same* file. Root cause (proven by an A/B run: the
+validator as `ubuntu` vs `root`):
+
+- **The validator must read config the way the daemon does.** `health_rc`
+  ran `firewhal-health` as the unprivileged ssh user, but the production
+  validator is a **root oneshot unit** (design §2.4). With
+  `app_identity.toml` at mode 640 (root-only), the unprivileged validator
+  read "permission denied" → `Malformed (unreadable)` → degraded → rc=1 on
+  every leg, while the root daemon read the same file as a healthy allowlist
+  and honestly logged `(configured)`. Fix: guest `sudo` in `health_rc` (both
+  call sites share it).
+- **`tee` onto an existing file preserves its mode/owner — the deploy owns
+  the full on-disk state.** The 640 was a *ghost*: an Oct-3 run's apps leg
+  left the file missing, the daemon bootstrapped it at mode 640, and that
+  mode persisted into the VM image; every subsequent `sudo tee` wrote healthy
+  content but inherited the stale mode — invisible to root-run components,
+  fatal to the unprivileged validator. Fix: `rm -f` before the `tee`s
+  (deploy: all three tomls; DV legs: the rules toml).
+
 ## Findings (first manual run, 2026-09-18)
 
 ## Rig layout

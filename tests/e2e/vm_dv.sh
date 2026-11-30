@@ -96,6 +96,10 @@ write_config() { # $1=leg
     defs=$(cfg_for "$1")
     out=${defs%%|*}
     in=${defs##*|}
+    # rm first: `tee` on an existing file preserves the stale mode/owner —
+    # the deploy owns the full on-disk state (see vm_deploy.sh, 2026-11-30
+    # 640-mode ghost incident).
+    sudo rm -f /etc/firewhal/firewall_rules.toml
     sudo tee /etc/firewhal/firewall_rules.toml >/dev/null <<EOF
 # e2e DV leg: $1 — ZERO rules; the per-direction defaults are the policy.
 default_incoming = "$in"
@@ -136,7 +140,7 @@ wait_ready() {
         if [ "${procs:-0}" -ge 3 ] && [ "${tc:-0}" -ge 2 ] && [ "${cg:-0}" -ge 1 ] && [ "${so:-0}" -ge 1 ] \
             && sudo grep -q 'C1: rules sent' "$LOG_OUT" \
             && sudo grep -q 'C1: app ids sent' "$LOG_OUT" \
-            && sudo grep -q 'C1: interface state sent' "$LOG_OUT"; then
+            && sudo awk '/C1: interface state sent/{s=NR} /C1: interface state applied \(attached:/{if(NR>s) f=1} END{exit !f}' "$LOG_OUT"; then
             say "stack ready after $((i * 5))s: $procs procs, ${tc} sched_cls, ${cg} cgroup_sock_addr, ${so} sock_ops"
             return 0
         fi
