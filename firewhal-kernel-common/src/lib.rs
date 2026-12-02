@@ -271,6 +271,11 @@ pub enum EventType {
     ConnectionAttempt = 0,
     BlockEvent = 1,
     DebugMessage = 2,
+    // #163: a cached (trusted) tgid just exec'd. The tgid is in the
+    // KernelEvent envelope; the payload carries nothing. Userspace must
+    // handle this BEFORE the top-level cache check, or the stale entry
+    // it is meant to clear suppresses the handling.
+    ProcessExec = 3,
 }
 #[cfg(feature = "user")]
 unsafe impl aya::Pod for EventType {}

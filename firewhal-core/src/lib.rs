@@ -261,11 +261,15 @@ pub async fn ipc_client_connection(
 
 
 // DATA STRUCTURES
-#[derive(Clone, Debug, PartialEq, Eq, Hash)] 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProcessInfo {
     pub path: PathBuf,
     pub hash: String, // Or whatever unique ID you get for the executable
     pub action: Action, // The decision (Allow/Deny) made for this process
+    // #163: the process start_time in jiffies (field 22 of /proc/<tgid>/stat),
+    // recorded when the verdict is cached. The reaper compares it to detect
+    // PID reuse (same tgid, new process must not inherit the old verdict).
+    pub start_time: u64,
 }
 
 #[derive(Encode, Decode, Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Hash)]

@@ -51,7 +51,15 @@
 #               and direct must be cut (0 frames); ssh 2223 stays up (sshd
 #               is allowlisted — the positive control) and M1 holds; ends
 #               with a redeploy of the standard rig config.
-#   11. cleanup  power the VM off (state stays in the overlay; the next run
+#   11. l2       L2 trust-cache invalidation (#163): trust must not survive
+#               an exec, an exit, or a PID reuse. The leg allowlists
+#               bash+sshd+python3 (no curl); an allowlisted python3 wrapper
+#               that dials, then execs into curl, must be cut after the exec
+#               (0 frames post-exec, >=1 before — the wire is authoritative);
+#               a killed wrapper's tgid must leave the kernel TRUSTED_PIDS
+#               map (bpftool diff — the reaper, so the map stops growing).
+#               Ends with a redeploy of the standard rig config.
+#   12. cleanup  power the VM off (state stays in the overlay; the next run
 #               recreates the overlay and boots from scratch in phase 1)
 #
 # Exit code: 0 iff every check passed.
@@ -88,12 +96,12 @@ fi
 
 # ---------- 1. rig ----------
 if "$FW_VM" ssh true 2>/dev/null; then
-    say "phase 1/11 rig: VM reachable"
+    say "phase 1/12 rig: VM reachable"
 else
     if [ -f "$FW_VM_DIR/fw-test.pid" ] && kill -0 "$(cat "$FW_VM_DIR/fw-test.pid")" 2>/dev/null; then
         die "VM process is alive but SSH is unreachable — stop the VM, check $FW_VM_DIR/fw-test-serial.log, retry"
     fi
-    say "phase 1/11 rig: VM down — recreating overlay and booting"
+    say "phase 1/12 rig: VM down — recreating overlay and booting"
     "$FW_VM" reset
     "$FW_VM" boot
     up=""
@@ -106,7 +114,7 @@ else
 fi
 
 # ---------- 2. build ----------
-say "phase 2/11 build: cargo build --release"
+say "phase 2/12 build: cargo build --release"
 (cd "$REPO_ROOT" && cargo build --release 2>&1 | tail -n 1)
 (cd "$REPO_ROOT" && cargo build --release --example ipc_smoke -p firewhal-core 2>&1 | tail -n 1)
 
@@ -119,7 +127,7 @@ tar -czf "$STAGE/deploy.tar.gz" -C "$STAGE" bin
 say "packaged: $(ls "$STAGE/bin" | tr '\n' ' ')"
 
 # ---------- 3. deploy ----------
-say "phase 3/11 deploy: shipping tarball + guest scripts"
+say "phase 3/12 deploy: shipping tarball + guest scripts"
 "$FW_VM" ssh 'cat > /tmp/fw-e2e-deploy.tar.gz' < "$STAGE/deploy.tar.gz"
 "$FW_VM" ssh 'cat > /tmp/fw-e2e-vm_deploy.sh' < "$E2E_DIR/vm_deploy.sh"
 "$FW_VM" ssh 'cat > /tmp/fw-e2e-vm_probes.sh' < "$E2E_DIR/vm_probes.sh"
@@ -128,17 +136,18 @@ say "phase 3/11 deploy: shipping tarball + guest scripts"
 "$FW_VM" ssh 'cat > /tmp/fw-e2e-vm_c1.sh' < "$E2E_DIR/vm_c1.sh"
 "$FW_VM" ssh 'cat > /tmp/fw-e2e-vm_dv.sh' < "$E2E_DIR/vm_dv.sh"
 "$FW_VM" ssh 'cat > /tmp/fw-e2e-vm_lin.sh' < "$E2E_DIR/vm_lin.sh"
+"$FW_VM" ssh 'cat > /tmp/fw-e2e-vm_l2.sh' < "$E2E_DIR/vm_l2.sh"
 "$FW_VM" ssh 'bash /tmp/fw-e2e-vm_deploy.sh'
 
 # ---------- 4+5. ready + probes (inside the guest) ----------
-say "phase 4/11 ready + phase 5/11 probes: running in guest"
+say "phase 4/12 ready + phase 5/12 probes: running in guest"
 set +e
 "$FW_VM" ssh 'bash /tmp/fw-e2e-vm_probes.sh'
 rc=$?
 set -e
 
 # ---------- 6. data-level (D1): baseline -> allow -> block, wire-verified ----------
-say "phase 6/11 data: data-level enforcement (host listener + guest wire capture)"
+say "phase 6/12 data: data-level enforcement (host listener + guest wire capture)"
 D1_OUT="$STAGE/d1-listener.out"
 rm -f "$D1_OUT"
 # Preflight: the byte-level leg needs the host listener to co-bind
@@ -217,7 +226,7 @@ rc=$((rc + D1_TOTAL))
 # host-driven (arm -> ssh 2223 probes -> stop-capture -> verify), with the
 # S1 mgmt collateral guard on the block leg (2222 must stay up — the DV
 # config only ever touches the enforced enp0s3 path).
-say "phase 7/11 dv: default-verdict legs (zero rules — the default is the policy)"
+say "phase 7/12 dv: default-verdict legs (zero rules — the default is the policy)"
 DV_TOTAL=0
 # Byte-level host listener for the egress-allow leg (D1-style: slirp maps
 # guest 10.0.3.2 -> host loopback; the phase-6 listener is gone, but the
@@ -352,7 +361,7 @@ rc=$((rc + DV_TOTAL))
 # restarts the stack after the window. If the block regresses (no cut), 2223
 # stays up and the "must be down" checks fail — the test can never lock us
 # out of itself (2222 is never at risk).
-say "phase 8/11 ssh-block (S1): block the enforced-path SSH, keep mgmt up, self-expiry recovery"
+say "phase 8/12 ssh-block (S1): block the enforced-path SSH, keep mgmt up, self-expiry recovery"
 S1_TOTAL=0
 S1_WINDOW="${FW_S1_WINDOW:-120}"
 T0=0
@@ -448,7 +457,7 @@ rc=$((rc + S1_TOTAL))
 # announced (alarm bundle + TUI + the oneshot validator). Each leg asserts
 # the posture ON THE WIRE (D1-style capture) and verifies the alarm log
 # records both the degradation and the recovery.
-say "phase 9/11 c1: config-path regression (3 legs + validator)"
+say "phase 9/12 c1: config-path regression (3 legs + validator)"
 C1_TOTAL=0
 health_rc() { # the firewhal-health validator's exit code (0 healthy, 1 degraded)
     # sudo: the validator is a root oneshot unit (design §2.4) and must read
@@ -542,7 +551,7 @@ rc=$((rc + C1_TOTAL))
 # the app gate (0 frames on the wire). sshd IS allowlisted, so ssh 2223 up
 # 3/3 during the window is the positive control (the gate is selective, not
 # a blanket deny); M1 keeps mgmt 2222 up. Ends with a standard redeploy.
-say "phase 10/11 lin: lineage self-check (the connecting process's own exe must be allowlisted, #160)"
+say "phase 10/12 lin: lineage self-check (the connecting process's own exe must be allowlisted, #160)"
 LIN_TOTAL=0
 if "$FW_VM" ssh 'bash /tmp/fw-e2e-vm_lin.sh baseline'; then
     say "PASS: lin baseline: standard config allows :9999 (the app gate is up)"
@@ -584,8 +593,36 @@ else
 fi
 rc=$((rc + LIN_TOTAL))
 
-# ---------- 11. cleanup: power the VM off ----------
-say "phase 11/11 cleanup: shutting the VM down"
+# ---------- 11. L2: trust-cache invalidation (#163) ----------
+# The #163 regression guard: a cached verdict must not survive an exec
+# (the exec tracepoint revokes it), an exit (the reaper drains it), or a PID
+# reuse (reaper start-time check — validated by unit test + manual rig, the
+# gate assertion would be racy by nature). The leg allowlists bash+sshd+
+# python3 but not curl (rules untouched — the app gate is the only variable);
+# an allowlisted python3 wrapper dials (>=1 frames), then execs into curl and
+# dials again (0 frames); a killed wrapper's tgid leaves TRUSTED_PIDS
+# (bpftool diff). Ends with a standard redeploy.
+say "phase 11/12 l2: trust-cache invalidation (trust dies on exec/exit; the map stops growing, #163)"
+L2_TOTAL=0
+if "$FW_VM" ssh 'bash /tmp/fw-e2e-vm_l2.sh baseline'; then
+    say "PASS: l2 baseline: standard config allows :9999 (the app gate is up)"
+else
+    say "FAIL: l2 baseline: the standard config did not allow :9999"
+    L2_TOTAL=$((L2_TOTAL + 1))
+fi
+if "$FW_VM" ssh 'bash /tmp/fw-e2e-vm_l2.sh arm'; then
+    "$FW_VM" ssh 'bash /tmp/fw-e2e-vm_l2.sh probe' || L2_TOTAL=$((L2_TOTAL + 1))
+    "$FW_VM" ssh 'bash /tmp/fw-e2e-vm_l2.sh probe-exit' || L2_TOTAL=$((L2_TOTAL + 1))
+    "$FW_VM" ssh 'bash /tmp/fw-e2e-vm_l2.sh verify' || L2_TOTAL=$((L2_TOTAL + 1))
+    "$FW_VM" ssh 'bash /tmp/fw-e2e-vm_l2.sh restore' || L2_TOTAL=$((L2_TOTAL + 1))
+else
+    say "FAIL: l2: guest arm failed"
+    L2_TOTAL=$((L2_TOTAL + 1))
+fi
+rc=$((rc + L2_TOTAL))
+
+# ---------- 12. cleanup: power the VM off ----------
+say "phase 12/12 cleanup: shutting the VM down"
 if ! "$FW_VM" stop >/dev/null 2>&1; then
     say "warning: VM did not stop (check $FW_VM_DIR/fw-test.pid)"
 fi

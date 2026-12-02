@@ -314,6 +314,43 @@ redeploy.
   (`vm_lin.sh` and the same latent pattern in `vm_dv.sh`'s `check`/
   `check_verdict`).
 
+## L2 trust-cache invalidation phase (gate phase 11, since 2026-12-02, ticket #163)
+
+The #163 regression guard: trust was cached per tgid and never invalidated on
+exec, exit, or PID reuse — the eBPF fast path (`TRUSTED_PIDS`) and the
+userspace cache both let a cached-allow tgid flow without re-verification, so
+a trusted process that `execve()`d an untrusted binary kept flowing. The fix:
+a `sched_process_exec` BTF tracepoint revokes the in-kernel verdict
+synchronously (and emits a `ProcessExec` event handled BEFORE the event
+loop's cache short-circuit, so it isn't swallowed by the stale entry it
+clears), plus a userspace reaper (2 s cadence) drops entries whose process
+exited or whose `/proc/<tgid>/stat` start_time (field 22) no longer matches
+— the PID-reuse detection, and what stops `TRUSTED_PIDS` growing without
+bound.
+
+The leg isolates the app gate again (rules untouched, still allows `:9999`);
+the L2 app config allowlists **bash + sshd + python3, not curl**. Three
+probes, all in-guest:
+
+- **PRIME** — the allowlisted python3 wrapper dials `:9999`: frames must
+  cross (≥1, the positive control that the wrapper got a cached Allow).
+- **EXEC** — the same kind of wrapper dials (captured, ≥1), then — same
+  tgid, new exe — execs into curl and dials in a SEPARATE capture: **0
+  frames** is the assertion (the tracepoint revoked the verdict before
+  curl's connect). The capture split makes it race-free: the post-exec
+  window starts after the pre-exec dial settled and contains only post-exec
+  traffic.
+- **REAPER** — the wrapper dials, is killed, and its tgid must leave the
+  kernel `TRUSTED_PIDS` map (`bpftool map dump` before/after diff — the
+  authoritative check; the reaper log line corroborates).
+
+The wire + map-diff checks are PASS-level; the mechanism log lines
+(`PROC_EXEC`, the post-exec re-verification, `Reaped trust for TGID`) are
+warn-level per the DV/L1 convention. PID reuse itself is NOT asserted by the
+gate (a forced reuse is a race by nature — reaper interval vs reuse timing);
+the reaper's start_time decision is covered by the `reaper_tests` unit tests
+instead, plus manual validation with a lowered `kernel.pid_max`.
+
 ## Findings (first manual run, 2026-09-18)
 
 ## Rig layout
