@@ -8,11 +8,11 @@ Define IPv4 address via u32::from_be_bytes([192, 168, 1, 2])
 use core::{fmt::DebugTuple, hash::Hash, mem, net::{IpAddr,Ipv4Addr}};
 
 use aya_ebpf::{
-    EbpfContext, bindings::{TC_ACT_OK, TC_ACT_SHOT, sockaddr, xdp_action, bpf_sock_tuple, bpf_sock, BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB}, helpers::{bpf_get_current_comm, bpf_get_socket_cookie, bpf_skc_lookup_tcp, bpf_sk_release}, macros::{cgroup_sock_addr, classifier, map, xdp, sock_ops}, maps::{Array, HashMap, LpmTrie, LruHashMap, PerfEventArray, RingBuf}, programs::{SockAddrContext, TcContext, SockOpsContext} 
+    EbpfContext, bindings::{TC_ACT_OK, TC_ACT_SHOT, sockaddr, xdp_action, bpf_sock_tuple, bpf_sock, BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB}, helpers::{bpf_get_current_comm, bpf_get_current_pid_tgid, bpf_get_socket_cookie, bpf_skc_lookup_tcp, bpf_sk_release}, macros::{btf_tracepoint, cgroup_sock_addr, classifier, map, xdp, sock_ops}, maps::{Array, HashMap, LpmTrie, LruHashMap, PerfEventArray, RingBuf}, programs::{BtfTracePointContext, SockAddrContext, TcContext, SockOpsContext} 
 };
 use aya_log_ebpf::{info, error, warn};
 
-use firewhal_kernel_common::{Action, BlockEvent, BlockEventPayload, BlockReason, ConnectionAttemptPayload, ConnectionInfo, ConnectionKey, ConnectionTuple, EventType, KernelEvent, LpmIpKey, PacketParseError, PidTrustInfo, RuleAction, RuleKey, parse_packet_tuple, parse_tcp_header};
+use firewhal_kernel_common::{Action, BlockEvent, BlockEventPayload, BlockReason, ConnectionAttemptPayload, ConnectionInfo, ConnectionKey, ConnectionTuple, EventType, KernelEvent, KernelEventPayload, LpmIpKey, PacketParseError, PidTrustInfo, RuleAction, RuleKey, parse_packet_tuple, parse_tcp_header};
 
 use network_types::{
     eth::{EthHdr, EtherType},
@@ -167,6 +167,42 @@ fn app_tracking(prog_name: &str, ctx: &SockAddrContext) {
         // Send event for processing
         unsafe { EVENTS.output(ctx, &connection_attempt_event, 0) };
     }
+}
+
+// #163: revoke trust the moment a cached tgid's executable changes.
+//
+// The app_tracking fast path above trusts any tgid already in TRUSTED_PIDS
+// without re-verification, so a trusted process that execve()'d an
+// untrusted binary would keep flowing. This BTF tracepoint fires on every
+// sched_process_exec; it only acts when the tgid actually has a cached
+// verdict (one map miss for every other exec on the system), removes it
+// from TRUSTED_PIDS so the NEXT connection attempt re-verifies the new
+// exe, and emits a ProcessExec event so the userspace cache — which would
+// otherwise keep suppressing re-verification for the same tgid — drops
+// its entry too.
+#[btf_tracepoint(function = "sched_process_exec")]
+pub fn firewhal_process_exec(ctx: BtfTracePointContext) {
+    let pid_tgid: u64 = bpf_get_current_pid_tgid();
+    let tgid = (pid_tgid >> 32) as u32;
+    let pid = (pid_tgid & 0xFFFF_FFFF) as u32;
+
+    // No cached verdict for this tgid: nothing to revoke, and emitting an
+    // event for every exec on the system would be pure noise.
+    if unsafe { TRUSTED_PIDS.get(&tgid) }.is_none() {
+        return;
+    }
+
+    let _ = unsafe { TRUSTED_PIDS.remove(&tgid) };
+
+    let comm = bpf_get_current_comm().unwrap_or([0; 16]);
+    let exec_event = KernelEvent {
+        event_type: EventType::ProcessExec,
+        pid,
+        tgid,
+        comm,
+        payload: KernelEventPayload { _padding: [0; 64] },
+    };
+    unsafe { EVENTS.output(&ctx, &exec_event, 0) };
 }
 
 #[inline(always)]

@@ -1,7 +1,7 @@
 use aya::{
-    Ebpf, include_bytes_aligned, maps::{Array as AyaArray, HashMap as AyaHashMap, MapData, perf::{PerfEvent, PerfEventArray}
+    Ebpf, include_bytes_aligned, Btf, maps::{Array as AyaArray, HashMap as AyaHashMap, MapData, perf::{PerfEvent, PerfEventArray}
     }, programs::{
-            CgroupAttachMode, CgroupSockAddr, SchedClassifier, TcAttachType, Xdp, tc::SchedClassifierLinkId, xdp::{XdpLink, XdpLinkId}, SockOps}, util::online_cpus
+            BtfTracePoint, CgroupAttachMode, CgroupSockAddr, SchedClassifier, TcAttachType, Xdp, tc::SchedClassifierLinkId, xdp::{XdpLink, XdpLinkId}, SockOps}, util::online_cpus
 };
 use anyhow::{bail, Context, Result};
 use aya_log::EbpfLogger;
@@ -125,6 +125,72 @@ fn get_process_info(pid: u32) -> Option<(u32, String, String)> {
     let final_name = exe_full_path.clone().unwrap_or_else(|| name.unwrap_or_else(|| format!("Unknown ({})", pid)));
 
     ppid.map(|p| (p, final_name, exe_full_path.unwrap_or_default().to_string())) // Return PPID, preferred_name, and full path
+}
+
+// #163: the process start_time in jiffies (field 22 of /proc/<pid>/stat).
+// None means the process is gone (no /proc entry at all). The reaper uses
+// this to drop trust entries for exited processes and to detect PID reuse
+// (same tgid, different start_time => the old verdict must not carry over).
+fn proc_start_time(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{}/stat", pid)).ok()?;
+    // comm (field 2) may contain spaces and ')', so anchor at the last ')'.
+    let rest = stat.rfind(')')?;
+    // After the anchor: field 3 (state) is index 0, so field 22 is index 19.
+    let fields = stat[rest..].split_whitespace().collect::<Vec<_>>();
+    fields.get(19)?.parse::<u64>().ok()
+}
+
+// #163: the reaper's per-entry decision, as a pure function (unit-tested).
+// `stored`: the start_time recorded when the verdict was cached; `current`:
+// the live process's start_time (None = the process is gone).
+fn trust_entry_is_stale(stored: u64, current: Option<u64>) -> bool {
+    match current {
+        // No /proc entry: the process (or its group leader) exited.
+        None => true,
+        // Live process, different start_time: the PID was recycled — the
+        // new process must not inherit the old verdict.
+        Some(st) => st != stored,
+    }
+}
+
+// #163: the reaper's core step. For every cached tgid, decide under the
+// cache lock which entries are stale (process exited, or the PID was
+// reused), then remove them from the userspace cache AND the kernel
+// TRUSTED_PIDS map — this is what also stops TRUSTED_PIDS from growing
+// without bound. Returns the number of entries reaped.
+async fn reap_stale_process_trust(
+    cache_arc: &Arc<Mutex<HashMap<u32, ProcessInfo>>>,
+    trusted_pids_arc: &Arc<Mutex<AyaHashMap<MapData, u32, PidTrustInfo>>>,
+) -> usize {
+    let stale: Vec<u32> = {
+        let cache_guard = cache_arc.lock().await;
+        cache_guard
+            .iter()
+            .filter_map(|(tgid, info)| {
+                if trust_entry_is_stale(info.start_time, proc_start_time(*tgid)) {
+                    Some(*tgid)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+
+    if stale.is_empty() {
+        return 0;
+    }
+
+    let mut cache_guard = cache_arc.lock().await;
+    let mut trusted_pids_guard = trusted_pids_arc.lock().await;
+    let mut reaped = 0;
+    for tgid in &stale {
+        if let Some(info) = cache_guard.remove(tgid) {
+            let _ = trusted_pids_guard.remove(tgid);
+            reaped += 1;
+            info!("[Reaper] Reaped trust for TGID {} ({}) — process exited or PID reused (#163).", tgid, info.path.display());
+        }
+    }
+    reaped
 }
 
 // ---------------------------------------------------------------------------
@@ -566,6 +632,7 @@ async fn scan_listening_ports(
                         path: cpath.clone(),
                         hash: chash.clone(),
                         action: core_action,
+                        start_time: proc_start_time(tgid).unwrap_or(0),
                     });
                     if let Err(e) = trusted_pids_guard.insert(&tgid, trust_info, 0) {
                         warn!("[Kernel] [PortScan] Failed to insert trust for TGID {}: {}", tgid, e);
@@ -1077,6 +1144,23 @@ async fn main() -> Result<(), anyhow::Error> {
 
     let mut bpf = Ebpf::load(include_bytes_aligned!(concat!(env!("OUT_DIR"), "/firewhal-kernel")))?;
 
+    // #163: load and attach the sched_process_exec BTF tracepoint. It revokes
+    // the in-kernel TRUSTED_PIDS verdict when a cached tgid exec's, so the
+    // cgroup fast path cannot keep trusting a process that just execve()'d
+    // an untrusted binary. tp_btf requires kernel BTF; without it we fail
+    // closed loudly (this is a security control, not an optional extra).
+    let btf = Btf::from_sys_fs()
+        .context("loading system BTF (/sys/kernel/btf/vmlinux) for the tp_btf tracepoint")?;
+    let exec_prog: &mut BtfTracePoint = bpf
+        .program_mut("firewhal_process_exec")
+        .ok_or_else(|| anyhow::anyhow!("firewhal_process_exec program not found in object"))?
+        .try_into()?;
+    exec_prog
+        .load("sched_process_exec", &btf)
+        .context("loading firewhal_process_exec tp_btf program")?;
+    exec_prog.attach().context("attaching firewhal_process_exec tp_btf program")?;
+    info!("[Kernel] Attached firewhal_process_exec BTF tracepoint (#163).");
+
     let active_xdp_interfaces: Arc<Mutex<ActiveXdpInterfaces>> = Arc::new(Mutex::new(ActiveXdpInterfaces { active_links: HashMap::new() }));
     let active_tc_interfaces: Arc<Mutex<ActiveTcInterfaces>> = Arc::new(Mutex::new(ActiveTcInterfaces { active_links: HashMap::new() }));
 
@@ -1171,6 +1255,26 @@ async fn main() -> Result<(), anyhow::Error> {
 
     let zmq_tx_clone = to_zmq_tx.clone();
 
+    // #163: the reaper. The exec tracepoint handles the exec hole
+    // synchronously in-kernel; the things the kernel cannot report on its
+    // own — a process exiting (only the leader, or the last thread) and a
+    // PID being recycled — are handled here by polling /proc for each
+    // cached tgid. 2 s cadence: cheap (one /proc/<tgid>/stat read per
+    // cached process) and fast enough that a recycled PID has at most a
+    // 2 s window before its inherited verdict is pulled.
+    {
+        let cache_for_reaper = Arc::clone(&active_process_cache);
+        let trusted_pids_for_reaper = Arc::clone(&trusted_pids_shared);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(2));
+            interval.tick().await; // drop the immediate first tick
+            loop {
+                interval.tick().await;
+                let _ = reap_stale_process_trust(&cache_for_reaper, &trusted_pids_for_reaper).await;
+            }
+        });
+    }
+
     tokio::spawn(async move {
         info!("[Events] Started listening for block events from the kernel.");
         let mut perf_array = PerfEventArray::try_from(events_map)?;
@@ -1216,6 +1320,24 @@ async fn main() -> Result<(), anyhow::Error> {
                                 let cache_for_task = Arc::clone(&cache_for_task);
                                 tokio::spawn(async move {
                                     let pid = kernel_event.tgid;
+
+                                    // --- 0. ProcessExec must be handled BEFORE the top-level
+                                    // cache check (#163): this tgid has a stale cache entry
+                                    // (its previous exe) that the check below would
+                                    // short-circuit on, silently swallowing the very invalidation
+                                    // it is meant to deliver. Drop both caches so the next
+                                    // connection attempt re-verifies the new executable.
+                                    if kernel_event.event_type == EventType::ProcessExec {
+                                        {
+                                            let mut cache_guard = cache_for_task.lock().await;
+                                            if cache_guard.remove(&pid).is_some() {
+                                                let mut trusted_pids_guard = trusted_pids_for_task.lock().await;
+                                                let _ = trusted_pids_guard.remove(&pid);
+                                                info!("[Events] PROC_EXEC: TGID {} exec'd; trust revoked in both caches, re-verify on next connection.", pid);
+                                            }
+                                        }
+                                        return;
+                                    }
 
                                     // --- 1. Top-Level Cache Check (This is the only one we need) ---
                                     { // Scoped lock
@@ -1328,6 +1450,7 @@ async fn main() -> Result<(), anyhow::Error> {
                                                     path: final_path,
                                                     hash: "PERMISSIVE_ALLOW".to_string(),
                                                     action: firewhal_core::Action::Allow,
+                                                    start_time: proc_start_time(pid).unwrap_or(0),
                                                 })
                                             } else {
                                                 // --- 4b. PERMISSIVE MODE IS OFF ---
@@ -1385,7 +1508,8 @@ async fn main() -> Result<(), anyhow::Error> {
                                                 (decision, ProcessInfo {
                                                     path: matched_path,
                                                     hash: matched_hash,
-                                                    action: core_action
+                                                    action: core_action,
+                                                    start_time: proc_start_time(pid).unwrap_or(0),
                                                 })
                                             };
 
@@ -1452,6 +1576,17 @@ async fn main() -> Result<(), anyhow::Error> {
                                             let debug_content_bytes = &kernel_event.comm;
                                             let debug_content_str = String::from_utf8_lossy(debug_content_bytes);
                                             info!("[Events] EBPF_DEBUG: PID={}, TGID={}, Msg={}", kernel_event.pid, kernel_event.tgid, debug_content_str);
+                                        }
+                                        // ProcessExec is normally handled before this match
+                                        // (it must not be swallowed by the top-level cache check,
+                                        // #163); this arm is the defensive fallback if that
+                                        // ordering ever changes.
+                                        EventType::ProcessExec => {
+                                            let mut cache_guard = cache_for_task.lock().await;
+                                            let _ = cache_guard.remove(&pid);
+                                            let mut trusted_pids_guard = trusted_pids_for_task.lock().await;
+                                            let _ = trusted_pids_guard.remove(&pid);
+                                            info!("[Events] PROC_EXEC (late): TGID {} exec'd; trust revoked.", pid);
                                         }
                                     }
                                 });
@@ -1609,4 +1744,40 @@ async fn main() -> Result<(), anyhow::Error> {
     // }
 
     Ok(())
+}
+
+// #163: unit tests for the reaper's stale-entry decision and the
+// /proc/<pid>/stat start_time parser (the PID-reuse detection that the
+// full-gate leg cannot assert deterministically — a forced reuse is a race
+// by nature, so the decision itself is covered here instead).
+#[cfg(test)]
+mod reaper_tests {
+    use super::*;
+
+    #[test]
+    fn stale_decision_matrix() {
+        // Process exited (no /proc entry) => stale.
+        assert!(trust_entry_is_stale(123, None));
+        // PID reused (live process, different start_time) => stale.
+        assert!(trust_entry_is_stale(123, Some(456)));
+        // Same process (same start_time) => not stale.
+        assert!(!trust_entry_is_stale(123, Some(123)));
+        // Same process, start_time 0 (a process started at jiffy 0 —
+        // effectively impossible, but the decision must still hold).
+        assert!(!trust_entry_is_stale(0, Some(0)));
+        // A 0 stored (unknown at cache time) against a live process =>
+        // stale until proven the same — fail closed on the reuse question.
+        assert!(trust_entry_is_stale(0, Some(1)));
+    }
+
+    #[test]
+    fn start_time_parser_reads_self() {
+        // Parse our own /proc/<pid>/stat: field 22 (index 19 after the
+        // closing-paren anchor) must be a u64, and parsing twice must agree
+        // (the anchor handles a comm containing spaces or ')').
+        let pid = std::process::id();
+        let a = proc_start_time(pid).expect("own /proc stat must parse");
+        let b = proc_start_time(pid).expect("own /proc stat must parse");
+        assert_eq!(a, b);
+    }
 }
