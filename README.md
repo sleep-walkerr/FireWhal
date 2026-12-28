@@ -149,4 +149,25 @@ mutagen sync create --name=firewhal-dir-syncing --sync-mode=one-way-replica \
 
 ## License
 
-MIT — see [LICENSE](./LICENSE).
+FireWhal is free and open source software under the **GNU Affero General Public
+License, version 3** ([LICENSE](./LICENSE)). In short:
+
+- You may use, study, change, share and sell it.
+- If you pass it on, changed or not, you must offer the source code under the
+  same license. If others use your changed version over a network, you must offer
+  them its source too.
+- You must keep the copyright notices and the author credit described in
+  [NOTICE](./NOTICE).
+
+The two crates that go into the Linux kernel, `firewhal-kernel-ebpf` and
+`firewhal-kernel-common`, are available under the GNU GPL version 2
+([LICENSE-GPL-2.0](./LICENSE-GPL-2.0)) or the AGPL version 3, at your choice.
+
+**Commercial license:** if you want to use FireWhal in a product without following
+the AGPL, for example in closed source software, contact
+[the author](https://github.com/sleep-walkerr) for a separate license.
+
+This summary explains the license, it does not replace it. Versions published
+before this change remain available under the licenses they were published with.
+
+Want to contribute? See [CONTRIBUTING.md](./CONTRIBUTING.md).

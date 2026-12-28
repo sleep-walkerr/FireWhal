@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026 Paxton Walker
+
 //! Supervisor Daemon for the Firewhal Firewall System
 //! 
 //! This daemon is responsible for:

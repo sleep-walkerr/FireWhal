@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026 Paxton Walker
+
 // IPC smoke client: connect to the router as "TUI", register, ping, expect pongs.
 
 use std::time::Duration;

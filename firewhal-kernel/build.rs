@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026 Paxton Walker
+
 use aya_build::{build_ebpf, Package, Toolchain};
 
 /// The eBPF toolchain is pinned here, in-repo, rather than relying on

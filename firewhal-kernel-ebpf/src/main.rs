@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-only OR AGPL-3.0-only
+// Copyright (c) 2025-2026 Paxton Walker
+
 /*
 Define IPv4 address via u32::from_be_bytes([192, 168, 1, 2])
 */
@@ -883,6 +886,13 @@ fn try_firewhal_sock_ops(ctx: SockOpsContext) -> Result<u32, u32> {
     }
     Ok(0)
 }
+
+/// The license the kernel sees for every program in this object. "GPL" covers
+/// GPL-2.0-only OR AGPL-3.0-only: the kernel only accepts its own fixed list of
+/// strings. aya assumes the same value when the section is missing.
+#[link_section = "license"]
+#[no_mangle]
+static LICENSE: [u8; 4] = *b"GPL\0";
 
 #[cfg(not(test))]
 #[panic_handler]
