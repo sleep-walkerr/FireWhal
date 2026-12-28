@@ -3,4 +3,5 @@
 
 #![no_std]
 
-// This file exists to enable the library target.
+// Empty on purpose: firewhal-kernel lists this crate as a build dependency, and
+// cargo ignores a dependency without a library.
