@@ -1,17 +1,13 @@
-use which::which;
+// SPDX-License-Identifier: GPL-2.0-only OR AGPL-3.0-only
+// Copyright (c) 2025-2026 Paxton Walker
 
-/// Building this crate has an undeclared dependency on the `bpf-linker` binary. This would be
-/// better expressed by [artifact-dependencies][bindeps] but issues such as
-/// https://github.com/rust-lang/cargo/issues/12385 make their use impractical for the time being.
-///
-/// This file implements an imperfect solution: it causes cargo to rebuild the crate whenever the
-/// mtime of `which bpf-linker` changes. Note that possibility that a new bpf-linker is added to
-/// $PATH ahead of the one used as the cache key still exists. Solving this in the general case
-/// would require rebuild-if-changed-env=PATH *and* rebuild-if-changed={every-directory-in-PATH}
-/// which would likely mean far too much cache invalidation.
-///
-/// [bindeps]: https://doc.rust-lang.org/nightly/cargo/reference/unstable.html?highlight=feature#artifact-dependencies
+//! Ties the eBPF object to the installed `bpf-linker`: cargo does not know that
+//! the linker is an input of this crate, so without this script a new linker
+//! version would leave the old object in place.
+
 fn main() {
-    let bpf_linker = which("bpf-linker").unwrap();
-    println!("cargo:rerun-if-changed={}", bpf_linker.to_str().unwrap());
+    match which::which("bpf-linker") {
+        Ok(linker) => println!("cargo:rerun-if-changed={}", linker.display()),
+        Err(error) => panic!("bpf-linker is needed to build the eBPF programs: {error}"),
+    }
 }

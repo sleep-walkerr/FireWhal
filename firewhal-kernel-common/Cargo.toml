@@ -3,7 +3,7 @@ name = "firewhal-kernel-common"
 version.workspace = true
 edition = "2021"
 
-license.workspace = true
+license = "GPL-2.0-only OR AGPL-3.0-only"
 
 [features]
 default = []

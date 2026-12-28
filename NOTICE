@@ -1,0 +1,22 @@
+FireWhal
+Copyright (c) 2025-2026 Paxton Walker
+https://github.com/sleep-walkerr/FireWhal
+
+FireWhal is licensed under the GNU Affero General Public License, version 3 only
+(see LICENSE). The crates firewhal-kernel-ebpf and firewhal-kernel-common are
+licensed under the GNU General Public License, version 2 only (see
+LICENSE-GPL-2.0), or the GNU Affero General Public License, version 3 only, at
+your choice.
+
+
+Additional term under section 7(b) of the GNU AGPL, version 3
+-------------------------------------------------------------
+
+If you convey FireWhal or a work based on it under the GNU AGPL, version 3, you
+must preserve this author attribution in the source files that contain it, in
+this NOTICE file, and in the Appropriate Legal Notices displayed by the work:
+
+    Based on FireWhal, Copyright (c) 2025-2026 Paxton Walker
+    https://github.com/sleep-walkerr/FireWhal
+
+An unmodified copy may leave out the words "Based on".

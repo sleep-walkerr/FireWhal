@@ -1,6 +1,7 @@
 [package]
 name = "firewhal-kernel-ebpf"
 version.workspace = true
+license = "GPL-2.0-only OR AGPL-3.0-only"
 edition = "2021"
 
 [dependencies]

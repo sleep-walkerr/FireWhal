@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026 Paxton Walker
+
 /*
 Add usage bars showing how much traffic is flowing for IPv4 and IPv6
 Show basic status of each subapp, for now each will show inactive
@@ -7,6 +10,18 @@ Show basic status of each subapp, for now each will show inactive
 use ratatui::{prelude::*, widgets::*};
 use crate::ui::app::App;
 
+
+/// The legal notice of the program: copyright, no warranty, and where to find
+/// the license and the source. AGPL-3.0 section 5(d) requires modified versions
+/// with an interactive interface to keep showing such a notice.
+const LEGAL_NOTICE: [&str; 4] = [
+    "FireWhal - Copyright (c) 2025-2026 Paxton Walker",
+    "Free software (AGPL v3), ABSOLUTELY NO WARRANTY",
+    "License: /usr/share/licenses/firewhal",
+    "Source: github.com/sleep-walkerr/FireWhal",
+];
+/// Four status rows of three lines each.
+const STATUS_ROWS_HEIGHT: u16 = 12;
 
 /// Holds the state for the Main Menu screen.
 #[derive(Debug)]
@@ -111,6 +126,22 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
         );
         f.render_widget(banner_block, ba);
     }
+
+    // The status rows come first: on a very small terminal the notice gives way.
+    let notice_height = LEGAL_NOTICE.len() as u16;
+    let rows_area = if rows_area.height >= STATUS_ROWS_HEIGHT + notice_height {
+        let l = Layout::vertical([Constraint::Min(0), Constraint::Length(notice_height)])
+            .split(rows_area);
+        f.render_widget(
+            Paragraph::new(LEGAL_NOTICE.map(Line::from).to_vec())
+                .style(Style::default().fg(Color::DarkGray))
+                .centered(),
+            l[1],
+        );
+        l[0]
+    } else {
+        rows_area
+    };
 
     // Create a vertical layout for each status row
     let rows_layout = Layout::vertical([

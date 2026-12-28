@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026 Paxton Walker
+
 //! firewhal-health — boot-time config validator (C1, design doc §2.4).
 //!
 //! Validates the three FireWhal config tomls with the *same* parse the

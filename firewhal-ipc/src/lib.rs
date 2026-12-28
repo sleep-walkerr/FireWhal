@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026 Paxton Walker
+
 //! FireWhal IPC router.
 //!
 //! Pure-Rust (zeromq) ROUTER socket bound to a local IPC endpoint. Clients

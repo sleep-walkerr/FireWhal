@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026 Paxton Walker
+
 use ratatui::{prelude::*, widgets::*};
 use crossterm::event::{KeyCode, KeyModifiers};
 use firewhal_core::{FireWhalMessage, ApplicationAllowlistConfig, AppIdentity, RequestToUpdateHash};

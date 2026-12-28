@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026 Paxton Walker
+
 /*
 Have a Narwhal made of fire slide downwards from a singular line on the screen
 */

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026 Paxton Walker
+
 //! End-to-end tests for the pure-Rust ZMQ IPC router: registration, routing,
 //! slow-joiner clients, and reconnection after a router restart.
 

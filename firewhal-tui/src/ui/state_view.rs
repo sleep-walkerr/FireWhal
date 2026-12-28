@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026 Paxton Walker
+
 use ratatui::{prelude::*, widgets::*};
 use crate::ui::app::App;
 use firewhal_core::{Action, ConfigHealthView, Protocol, Rule, StateSnapshot};

@@ -23,7 +23,7 @@ pkgver=0.1.0
 pkgrel=10
 arch=(x86_64)
 url="https://github.com/sleep-walkerr/FireWhal"
-license=("MIT OR Apache-2.0")
+license=("AGPL-3.0-only")
 source=("git+${url}.git")
 sha256sums=(SKIP)
 makedepends=(rust git)
@@ -125,6 +125,10 @@ package() {
     # --- systemd units ---
     install -Dm644 "$src/firewhal.service" "$pkgdir/usr/lib/systemd/system/firewhal.service"
     install -Dm644 "$src/firewhal-health.service" "$pkgdir/usr/lib/systemd/system/firewhal-health.service"
+
+    # --- license texts, credits and the notice the TUI points to ---
+    install -Dm644 -t "$pkgdir/usr/share/licenses/firewhal" \
+        "$src/LICENSE" "$src/LICENSE-GPL-2.0" "$src/NOTICE"
 
     # --- config templates (pacman config files: preserved on upgrade,
     #     .pacnew on conflict). Deliberately fail-closed: no rules, no

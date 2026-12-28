@@ -28,7 +28,7 @@ default-members = [
 # the PKGBUILD derives pkgver from it (packaging, #136). Hand-bump here —
 # SemVer 2.0, 0.x = "expect changes" until 1.0.0.
 version = "0.1.0"
-license = "MIT OR Apache-2.0"
+license = "AGPL-3.0-only"
 
 [workspace.dependencies]
 aya = { version = "0.14.0", default-features = false }
@@ -38,9 +38,7 @@ aya-log-ebpf = { version = "0.2.0", default-features = false }
 aya-build = { version = "0.2.0", default-features = false }
 
 anyhow = { version = "1", default-features = false }
-# `std` feature is currently required to build `clap`.
-#
-# See https://github.com/clap-rs/clap/blob/61f5ee5/clap_builder/src/lib.rs#L15.
+# clap does not compile without its `std` feature.
 clap = { version = "4.5.20", default-features = false, features = ["std"] }
 env_logger = { version = "0.11.5", default-features = false }
 libc = { version = "0.2.159", default-features = false }
@@ -54,7 +52,6 @@ tokio = { version = "1.40.0", default-features = false, features = [
     "signal",
     "process"
 ] }
-which = { version = "6.0.0", default-features = false }
 zeromq = "0.6.0"
 bincode = "2.0.1"
 serde = "1.0.226"
